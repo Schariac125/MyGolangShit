@@ -32,5 +32,7 @@ func init() {
 
 // customizeRegister registers customize routers.
 func customizedRegister(r *server.Hertz) {
+	r.GET("/", handler.Frontend)
 	r.GET("/ping", handler.Ping)
+	r.GET("/frontend", handler.Frontend)
 }

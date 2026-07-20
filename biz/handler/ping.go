@@ -16,3 +16,8 @@ func Ping(ctx context.Context, c *app.RequestContext) {
 		"message": "pong",
 	})
 }
+
+// Frontend 提供一个用于联调接口的静态测试页面。
+func Frontend(ctx context.Context, c *app.RequestContext) {
+	c.File("docs/frontend.html")
+}
