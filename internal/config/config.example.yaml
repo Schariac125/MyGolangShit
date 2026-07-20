@@ -1,0 +1,18 @@
+# ==========================================
+#  Lab3 配置文件模板
+#  使用前请复制为 config.yaml 并填入真实值
+# ==========================================
+
+app:
+  name: lab3
+  port: ":8888"                 # 服务监听端口
+
+database:
+  # MySQL DSN 格式: user:password@tcp(host:port)/dbname?charset=utf8mb4&parseTime=True&loc=Local
+  dsn: "root:your_password@tcp(127.0.0.1:3306)/lab3?charset=utf8mb4&parseTime=True&loc=Local"
+  MaxIdleConns: 10               # 最大空闲连接数
+  MaxOpenConns: 100              # 最大打开连接数
+
+jwt:
+  secret: "your-jwt-secret-key"  # JWT 签名密钥（请更换为随机字符串）
+  expireH: 24                    # Token 过期时间（小时）

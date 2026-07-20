@@ -1,0 +1,116 @@
+package middlewares
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/protocol/consts"
+	"github.com/golang-jwt/jwt/v5"
+)
+
+// ============================================================
+// JWT 认证中间件
+// 负责生成、解析 Token，以及 Hertz 请求拦截校验
+// ============================================================
+
+var (
+	// JwtSecret JWT 签名密钥，通过 InitJwt() 在应用启动时注入
+	JwtSecret []byte
+	// TokenExpiry Token 默认过期时长
+	TokenExpiry = 24 * time.Hour
+
+	ErrTokenMissing = errors.New("缺少认证令牌")
+	ErrTokenInvalid = errors.New("令牌无效或已过期")
+)
+
+// Claims 自定义 JWT 载荷，嵌入标准 RegisteredClaims 并扩展业务字段
+type Claims struct {
+	UserID   uint   `json:"user_id"`
+	Username string `json:"username"`
+	jwt.RegisteredClaims
+}
+
+// InitJwt 初始化 JWT 密钥（应在 config.InitConfig 之后调用）
+func InitJwt(secret string) {
+	JwtSecret = []byte(secret)
+}
+
+// GenerateToken 根据用户信息签发 JWT Token
+func GenerateToken(userID uint, username string) (string, error) {
+	claims := Claims{
+		UserID:   userID,
+		Username: username,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(TokenExpiry)),
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			Issuer:    "lab3-memo",
+		},
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return token.SignedString(JwtSecret)
+}
+
+// ParseToken 解析并校验 Token 字符串，成功返回 Claims
+func ParseToken(tokenString string) (*Claims, error) {
+	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(t *jwt.Token) (interface{}, error) {
+		// 防御性地校验签名算法
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, errors.New("非法的签名算法")
+		}
+		return JwtSecret, nil
+	})
+	if err != nil {
+		return nil, ErrTokenInvalid
+	}
+	if claims, ok := token.Claims.(*Claims); ok && token.Valid {
+		return claims, nil
+	}
+	return nil, ErrTokenInvalid
+}
+
+// JwtAuth 返回一个 Hertz HandlerFunc，作为 JWT 认证中间件
+// 从请求头 Authorization: Bearer <token> 中提取并校验 Token，
+// 校验通过后将 user_id / username 注入请求上下文
+func JwtAuth() app.HandlerFunc {
+	return func(ctx context.Context, c *app.RequestContext) {
+		// ---------- 1. 提取 Authorization 头 ----------
+		authHeader := string(c.Request.Header.Peek("Authorization"))
+		if authHeader == "" {
+			c.AbortWithStatusJSON(consts.StatusUnauthorized, map[string]interface{}{
+				"code":    401,
+				"message": ErrTokenMissing.Error(),
+			})
+			return
+		}
+
+		// ---------- 2. 解析 Bearer token 格式 ----------
+		parts := strings.SplitN(authHeader, " ", 2)
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+			c.AbortWithStatusJSON(consts.StatusUnauthorized, map[string]interface{}{
+				"code":    401,
+				"message": "Authorization 头格式错误，应为: Bearer <token>",
+			})
+			return
+		}
+
+		// ---------- 3. 校验 Token 有效性 ----------
+		claims, err := ParseToken(parts[1])
+		if err != nil {
+			c.AbortWithStatusJSON(consts.StatusUnauthorized, map[string]interface{}{
+				"code":    401,
+				"message": err.Error(),
+			})
+			return
+		}
+
+		// ---------- 4. 将用户信息写入上下文 ----------
+		c.Set("user_id", claims.UserID)
+		c.Set("username", claims.Username)
+
+		// ---------- 5. 放行 ----------
+		c.Next(ctx)
+	}
+}

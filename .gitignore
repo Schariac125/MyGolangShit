@@ -1,0 +1,65 @@
+# ===== Go =====
+*.o
+*.a
+*.so
+_obj
+_test
+*.[568vq]
+[568vq].out
+*.cgo1.go
+*.cgo2.c
+_cgo_defun.c
+_cgo_gotypes.go
+_cgo_export.*
+_testmain.go
+*.exe
+*.exe~
+*.test
+*.prof
+
+# ===== Build output =====
+/bin/
+/build/
+/dist/
+/.gocache/
+lab3
+lab3.exe
+
+# ===== Config (contains secrets) =====
+internal/config/config.yaml
+*.env
+*.env.local
+*.local.yml
+
+# ===== IDE =====
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.sublime-project
+*.sublime-workspace
+
+# ===== OS =====
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# ===== Archives & misc =====
+*.rar
+*.zip
+*.gz
+*.tar.gz
+*.psd
+*.bmd
+*.pptx
+*.log
+nohup.out
+dumped_hertz_remote_config.json
+/output
+
+# ===== Dependency =====
+/vendor/
+
+!.gitkeep
