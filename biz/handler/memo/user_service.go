@@ -4,9 +4,12 @@ package memo
 
 import (
 	"context"
+	"time"
 
 	memo "lab3/biz/model/memo"
 	"lab3/internal/service"
+	"lab3/pkg/global"
+	"lab3/pkg/middlewares"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
@@ -68,5 +71,58 @@ func Login(ctx context.Context, c *app.RequestContext) {
 		Token:    token,
 		UserId:   int64(user.ID),
 		Username: user.Username,
+	})
+}
+
+// Logout 将当前 token 加入黑名单，直到自然过期。
+func Logout(ctx context.Context, c *app.RequestContext) {
+	tokenString, err := middlewares.ExtractBearerToken(string(c.Request.Header.Peek("Authorization")))
+	if err != nil {
+		c.JSON(consts.StatusUnauthorized, &memo.BaseResponse{
+			Code:    401,
+			Message: err.Error(),
+		})
+		return
+	}
+
+	claims, err := middlewares.ParseToken(tokenString)
+	if err != nil {
+		c.JSON(consts.StatusUnauthorized, &memo.BaseResponse{
+			Code:    401,
+			Message: "无效的 Token",
+		})
+		return
+	}
+
+	if claims.ExpiresAt == nil {
+		c.JSON(consts.StatusUnauthorized, &memo.BaseResponse{
+			Code:    401,
+			Message: "无效的 Token",
+		})
+		return
+	}
+
+	ttl := time.Until(claims.ExpiresAt.Time)
+	if ttl <= 0 {
+		c.JSON(consts.StatusOK, &memo.BaseResponse{
+			Code:    0,
+			Message: "已登出",
+		})
+		return
+	}
+
+	key := "blacklist:" + claims.ID
+	err = global.RedisClient.Set(key, "blacklisted", ttl).Err()
+	if err != nil {
+		c.JSON(consts.StatusInternalServerError, &memo.BaseResponse{
+			Code:    500,
+			Message: "服务器错误",
+		})
+		return
+	}
+
+	c.JSON(consts.StatusOK, &memo.BaseResponse{
+		Code:    0,
+		Message: "登出成功",
 	})
 }

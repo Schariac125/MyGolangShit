@@ -9,6 +9,7 @@ import (
 	"lab3/internal/repository"
 	"lab3/internal/service"
 	"lab3/pkg/global"
+	"lab3/pkg/middlewares"
 
 	"github.com/cloudwego/hertz/pkg/app/server"
 )
@@ -35,4 +36,7 @@ func customizedRegister(r *server.Hertz) {
 	r.GET("/", handler.Frontend)
 	r.GET("/ping", handler.Ping)
 	r.GET("/frontend", handler.Frontend)
+
+	api := r.Group("/api")
+	api.POST("/logout", middlewares.JwtAuth(), handlerMemo.Logout)
 }

@@ -1,11 +1,15 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
+	"github.com/go-redis/redis"
 	"lab3/internal/entity"
 	"lab3/internal/repository"
+	"lab3/pkg/global"
 )
 
 // 合法的备忘录状态
@@ -16,16 +20,54 @@ const (
 
 type MemoService struct {
 	repo            repository.MemoRepository
+	redis           *redis.Client
 	deFaultPageSize int
 	maxPageSize     int
+}
+
+type cachedMemoList struct {
+	Memos []entity.Memo `json:"memos"`
+	Total int64         `json:"total"`
+}
+
+func (s *MemoService) cacheKey(userId uint, status *string, pageSize int) string {
+	statusKey := "all"
+	if status != nil && *status != "" {
+		statusKey = *status
+	}
+	return fmt.Sprintf("memo:%d:%s:%d", userId, statusKey, pageSize)
 }
 
 func NewMemoService(repo repository.MemoRepository, defaultPageSize, maxPageSize int) *MemoService {
 	return &MemoService{
 		repo:            repo,
+		redis:           global.RedisClient,
 		deFaultPageSize: defaultPageSize,
 		maxPageSize:     maxPageSize,
 	}
+}
+
+func (s *MemoService) clearUserCache(userId uint) {
+	if s.redis == nil {
+		return
+	}
+
+	pattern := fmt.Sprintf("memo:%d:*", userId)
+	keys, err := s.redis.Keys(pattern).Result()
+	if err != nil {
+		fmt.Printf("Failed to query cache keys for pattern %s: %v\n", pattern, err)
+		return
+	}
+	if len(keys) == 0 {
+		return
+	}
+	if err := s.redis.Del(keys...).Err(); err != nil {
+		fmt.Printf("Failed to clear cache for user %d: %v\n", userId, err)
+	}
+}
+
+func isBlankString(p *string) bool {
+	return p == nil || *p == ""
 }
 
 // ========================== CreateMemo ==========================
@@ -63,6 +105,8 @@ func (s *MemoService) CreateMemo(userId uint, title, content string, status stri
 	if err := s.repo.Create(memo); err != nil {
 		return nil, err
 	}
+	// 创建成功后清除当前用户的列表缓存
+	s.clearUserCache(userId)
 	return memo, nil
 }
 
@@ -107,6 +151,8 @@ func (s *MemoService) UpdateMemo(id uint, userId uint, title, content, status *s
 	if err := s.repo.Update(memo); err != nil {
 		return nil, err
 	}
+	// 5. 更新成功后清除当前用户的列表缓存
+	s.clearUserCache(userId)
 	return memo, nil
 }
 
@@ -121,7 +167,11 @@ func (s *MemoService) DeleteMemo(id uint, userId uint) error {
 	if memo.UserID != userId {
 		return errors.New("无权删除该备忘录")
 	}
-	return s.repo.Delete(id)
+	if err := s.repo.Delete(id); err != nil {
+		return err
+	}
+	s.clearUserCache(userId)
+	return nil
 }
 
 // ========================== BatchDeleteByStatus ==========================
@@ -132,7 +182,12 @@ func (s *MemoService) BatchDeleteByStatus(userId uint, status string) (int64, er
 	if status != StatusPending && status != StatusApproved {
 		return 0, errors.New("invalid status: must be 'pending' or 'approved'")
 	}
-	return s.repo.BatchDeleteByStatus(userId, status)
+	count, err := s.repo.BatchDeleteByStatus(userId, status)
+	if err != nil {
+		return 0, err
+	}
+	s.clearUserCache(userId)
+	return count, nil
 }
 
 // ========================== List ==========================
@@ -148,5 +203,29 @@ func (s *MemoService) List(userId uint, status *string, keyword *string, page, p
 	if pageSize > s.maxPageSize {
 		pageSize = s.maxPageSize
 	}
+
+	cacheable := page == 1 && isBlankString(keyword) && startTimeAfter == nil && startTimeBefore == nil && endTimeAfter == nil && endTimeBefore == nil
+	if cacheable && s.redis != nil {
+		key := s.cacheKey(userId, status, pageSize)
+		cachedValue, err := s.redis.Get(key).Result()
+		if err == nil {
+			var cached cachedMemoList
+			if err := json.Unmarshal([]byte(cachedValue), &cached); err == nil {
+				return cached.Memos, cached.Total, nil
+			}
+		}
+
+		memos, totalCount, err := s.repo.List(userId, status, keyword, page, pageSize, startTimeAfter, startTimeBefore, endTimeAfter, endTimeBefore)
+		if err != nil {
+			return nil, 0, err
+		}
+
+		payload, err := json.Marshal(cachedMemoList{Memos: memos, Total: totalCount})
+		if err == nil {
+			s.redis.Set(key, payload, 5*time.Minute)
+		}
+		return memos, totalCount, nil
+	}
+
 	return s.repo.List(userId, status, keyword, page, pageSize, startTimeAfter, startTimeBefore, endTimeAfter, endTimeBefore)
 }

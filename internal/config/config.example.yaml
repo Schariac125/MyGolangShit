@@ -16,3 +16,8 @@ database:
 jwt:
   secret: "your-jwt-secret-key"  # JWT 签名密钥（请更换为随机字符串）
   expireH: 24                    # Token 过期时间（小时）
+
+redis:
+  addr: "127.0.0.1:6379"        # Redis 地址
+  password: ""                  # Redis 密码
+  db: 0                          # Redis 数据库编号

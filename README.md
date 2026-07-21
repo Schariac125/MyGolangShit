@@ -1,17 +1,20 @@
 # Lab3
 
-一个基于 Go、Hertz、GORM 和 MySQL 实现的备忘录后端服务。
+一个基于 Go、Hertz、GORM、MySQL 和 Redis 实现的备忘录后端服务。
 
-项目提供用户注册、登录、JWT 鉴权，以及备忘录的创建、更新、查询、删除和按状态批量删除能力。所有备忘录数据都按当前登录用户隔离，避免跨用户访问和误删。
+项目提供用户注册、登录、登出、JWT 鉴权，以及备忘录的创建、更新、查询、删除和按状态批量删除能力。所有备忘录数据都按当前登录用户隔离，避免跨用户访问和误删。登出后，当前 JWT 会被加入 Redis 黑名单并立即失效。项目还为第一页的备忘录列表提供了基于 Redis 的轻量缓存。
 
 ## 功能特性
 
-- 用户注册与登录
+- 用户注册、登录与登出
 - 基于 JWT 的接口鉴权
+- 基于 Redis 的 JWT 黑名单失效控制
 - 备忘录创建、更新、分页查询、单条删除、批量删除
 - 支持按状态、关键词、时间范围筛选备忘录
+- 为第一页、无关键词、无时间筛选的备忘录列表提供 Redis 缓存
 - 使用 GORM 自动迁移 `users` 和 `memos` 表
 - 基于 Hertz 路由和 Thrift IDL 生成接口模型
+- 内置一个简单前端测试页：`/` 或 `/frontend`
 
 ## 技术栈
 
@@ -19,6 +22,7 @@
 - Hertz
 - GORM
 - MySQL
+- Redis
 - Viper
 - JWT
 - Thrift IDL
@@ -28,8 +32,9 @@
 ```text
 lab3/
 |-- biz/                   # handler、路由、生成的请求/响应模型
-|-- docs/                  # 项目文档
-|   `-- API.md             # API 接口文档
+|-- docs/                  # 项目文档与调试页面
+|   |-- API.md             # API 接口文档
+|   `-- frontend.html      # 前端测试页
 |-- idl/                   # Thrift IDL 定义
 |   `-- memo.thrift
 |-- internal/
@@ -39,9 +44,10 @@ lab3/
 |   `-- service/           # 业务逻辑层
 |-- pkg/
 |   |-- global/            # 全局共享对象
-|   `-- middlewares/       # JWT 中间件
+|   |-- middlewares/       # JWT 中间件
+|   `-- redis/             # Redis 初始化
 |-- main.go                # 服务入口
-|-- router.go              # 初始化配置、服务依赖注入
+|-- router.go              # 初始化配置、服务依赖注入、自定义路由
 |-- router_gen.go          # Hertz 生成路由入口
 |-- go.mod
 `-- README.md
@@ -51,6 +57,7 @@ lab3/
 
 - Go 1.25+
 - MySQL 5.7+ 或 8.0+
+- Redis 6+
 
 ## 快速开始
 
@@ -70,7 +77,17 @@ go mod tidy
 CREATE DATABASE lab3 DEFAULT CHARACTER SET utf8mb4;
 ```
 
-### 3. 配置应用
+### 3. 准备 Redis
+
+本地默认使用：
+
+```text
+127.0.0.1:6379
+```
+
+如果你使用了密码或其他数据库编号，请在配置文件里修改。
+
+### 4. 配置应用
 
 将配置模板复制为正式配置文件：
 
@@ -101,9 +118,14 @@ database:
 jwt:
   secret: "your-jwt-secret-key"
   expireH: 24
+
+redis:
+  addr: "127.0.0.1:6379"
+  password: ""
+  db: 0
 ```
 
-### 4. 启动服务
+### 5. 启动服务
 
 ```bash
 go run .
@@ -113,6 +135,20 @@ go run .
 
 ```text
 http://localhost:8888
+```
+
+### 6. 打开前端测试页
+
+浏览器访问：
+
+```text
+http://localhost:8888/
+```
+
+也可以访问：
+
+```text
+http://localhost:8888/frontend
 ```
 
 ## 配置说明
@@ -132,14 +168,21 @@ http://localhost:8888
 | `database.MaxOpenConns` | 最大打开连接数 |
 | `jwt.secret` | JWT 签名密钥 |
 | `jwt.expireH` | Token 过期时间，单位小时 |
+| `redis.addr` | Redis 地址，例如 `127.0.0.1:6379` |
+| `redis.password` | Redis 密码 |
+| `redis.db` | Redis 数据库编号 |
 
 ## 运行机制说明
 
 - 服务启动时会先加载 `internal/config/config.yaml`
-- 配置加载完成后初始化数据库连接
+- 配置加载完成后初始化 MySQL 和 Redis 连接
 - 程序会自动执行数据库迁移，创建或更新 `users`、`memos` 表
 - JWT 密钥和过期时间会在启动时注入鉴权中间件
-- 备忘录相关接口必须携带 `Authorization: Bearer <token>`
+- JWT 在签发时会带唯一 `jti`
+- 登出时，当前 token 的 `jti` 会写入 Redis 黑名单，TTL 与 token 剩余有效期一致
+- 备忘录列表缓存只作用于：第一页、无关键词、无时间范围筛选的查询
+- 备忘录新增、更新、删除、批量删除后，会清理当前用户的列表缓存
+- 备忘录相关接口以及 `/api/logout` 都必须携带 `Authorization: Bearer <token>`
 
 ## 主要接口
 
@@ -148,6 +191,7 @@ http://localhost:8888
 | 健康检查 | `GET` | `/ping` | 服务探活 |
 | 用户 | `POST` | `/api/register` | 用户注册 |
 | 用户 | `POST` | `/api/login` | 用户登录 |
+| 用户 | `POST` | `/api/logout` | 用户登出，并使当前 token 失效 |
 | 备忘录 | `POST` | `/api/memos` | 创建备忘录 |
 | 备忘录 | `PUT` | `/api/memos/:id` | 更新备忘录 |
 | 备忘录 | `GET` | `/api/memos` | 查询备忘录列表 |
@@ -161,7 +205,22 @@ http://localhost:8888
 - 除注册和登录外，所有备忘录接口都需要 JWT 认证
 - 备忘录查询只返回当前登录用户自己的数据
 - 更新、删除和批量删除操作都只允许作用于当前用户的数据
+- 登出后，当前 token 会进入 Redis 黑名单，后续再次访问会返回 `401`
 - `internal/config/config.yaml` 包含敏感信息，已加入 `.gitignore`
+
+## 已验证行为
+
+我已经做过一轮本地联调，验证通过的链路包括：
+
+- `GET /ping`
+- `POST /api/register`
+- `POST /api/login`
+- 使用登录 token 访问 `GET /api/memos?page=1&pageSize=5`，在 `status` 为空时正常返回
+- `POST /api/memos` 创建备忘录后，再次查询第一页列表，`memos` 和 `total` 正确更新
+- 连续两次访问 `GET /api/memos?status=pending&page=1&pageSize=5`，结果稳定可用
+- `PUT /api/memos/:id` 更新备忘录后，再次查询第一页列表，能拿到更新后的标题，说明缓存失效正常
+- `POST /api/logout`
+- 使用同一个 token 再次访问 `GET /api/memos`，返回 `401` 且提示“令牌已失效”
 
 ## 开发说明
 
@@ -177,6 +236,7 @@ http://localhost:8888
 
 - API 文档：[docs/API.md](/D:/w2Go/lab3/docs/API.md)
 - 配置模板：[internal/config/config.example.yaml](/D:/w2Go/lab3/internal/config/config.example.yaml)
+- 前端测试页：[docs/frontend.html](/D:/w2Go/lab3/docs/frontend.html)
 
 ## 测试
 
@@ -194,7 +254,9 @@ $env:GOCACHE='D:\w2Go\lab3\.gocache'; go test ./...
 
 ## 后续可改进项
 
-- 增加单元测试和集成测试
+- 为 JWT 黑名单补充自动化测试
+- 为缓存命中与失效补充自动化测试
+- 增加刷新 token 和统一登录态控制
 - 统一错误码和错误响应格式
 - 为注册、登录和备忘录接口增加参数校验规则
 - 为 README 增加 curl 调用示例
